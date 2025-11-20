@@ -1,0 +1,743 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Formula Notepad with Auto Highlight</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      font-family: Consolas, "Courier New", monospace;
+    }
+
+    body {
+      margin: 0;
+      padding: 0;
+      background: #f2f2f2;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+    }
+
+    .toolbar {
+      padding: 8px 12px;
+      background: #ffffff;
+      border-bottom: 1px solid #ccc;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+    }
+
+    .toolbar .hint {
+      color: #555;
+      font-style: italic;
+    }
+
+    button {
+      padding: 4px 8px;
+      border-radius: 4px;
+      border: 1px solid #888;
+      background: #eee;
+      cursor: pointer;
+      font-size: 12px;
+    }
+
+    button:hover {
+      background: #ddd;
+    }
+
+    .editor-wrapper {
+      flex: 1;
+      padding: 12px;
+    }
+
+    .editor-inner {
+      height: 100%;
+      border-radius: 4px;
+      border: 1px solid #ccc;
+      background: #fff;
+      box-shadow: 0 0 4px rgba(0,0,0,0.05);
+      padding: 8px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      font-size: 26px;        /* larger default font */
+      line-height: 1.4;
+    }
+
+    #editor {
+      outline: none;
+      min-height: 100%;
+      cursor: text;
+    }
+
+    .status {
+      font-size: 12px;
+      color: #555;
+      margin-left: auto;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="toolbar">
+    <span><b>FormulaSense Notepad by Insights Training (donniebaje@gmail.com)</b></span>
+    <span class="hint">
+          </span>
+
+    <button id="boldToggleBtn"><b>B</b></button>
+    <button id="fontIncBtn">A+</button>
+    <button id="fontDecBtn">A-</button>
+
+    <span class="status" id="statusMsg"></span>
+  </div>
+
+  <div class="editor-wrapper">
+    <div
+      class="editor-inner"
+      id="editor"
+      contenteditable="true"
+      spellcheck="false"
+      autocorrect="off"
+      autocomplete="off"
+      autocapitalize="off"
+      data-gramm="false"
+      data-gramm_editor="false"
+      data-enable-grammarly="false"
+    >
+Type formulas like:
+=SUMIFS(A:A,B:B,"Pending",C:C,"Hello")
+=COUNTIFS(A:A,"Pending",B:B,100)
+=IF(A1<90,"Pass",IF(A1<100,"Fail","Else"))
+=IF(AVERAGE(A1:A3)>90,"High",IF(SUM(B1:B3)>0,"Medium","Low"))
+
+• SUMIFS / AVERAGEIFS / MAXIFS / MINIFS:
+  - 1st arg (sum_range) = color 1
+  - Each criteria_range, criteria pair = same color (pair 1 = color 2, pair 2 = color 3, etc.)
+• COUNTIFS:
+  - A:A,"Pending" = color 1; B:B,100 = color 2; etc.
+• Multi-IF chain (two or more IFs):
+  - Color 1 = first IF branch (IF(cond1, value_if_true1,)
+  - Color 2 = second IF branch (IF(cond2, value_if_true2,)
+  - Color 3 = final ELSE
+• Other single functions: each argument gets its own color.
+• Nested non-IF functions: whole function calls are colored.
+    </div>
+  </div>
+
+  <script>
+    const editor = document.getElementById('editor');
+    const statusMsg = document.getElementById('statusMsg');
+    const boldToggleBtn = document.getElementById('boldToggleBtn');
+    const fontIncBtn = document.getElementById('fontIncBtn');
+    const fontDecBtn = document.getElementById('fontDecBtn');
+
+    const funcColors = [
+      '#c0392b', // red
+      '#2980b9', // blue
+      '#27ae60', // green
+      '#8e44ad', // purple
+      '#d35400', // orange
+      '#16a085', // teal
+      '#7f8c8d'  // gray
+    ];
+
+    const IFS_FUNCTIONS = ['SUMIFS', 'COUNTIFS', 'AVERAGEIFS', 'MAXIFS', 'MINIFS'];
+
+    let isUpdating = false;
+    let currentFontSize = 26;  // larger default
+    let isBoldAll = false;
+
+    function showStatus(msg) {
+      statusMsg.textContent = msg;
+      setTimeout(() => {
+        if (statusMsg.textContent === msg) statusMsg.textContent = '';
+      }, 1500);
+    }
+
+    // ---------- Plain text extraction ----------
+    function getPlainTextFromEditor() {
+      let text = '';
+
+      function traverse(node) {
+        if (node.nodeType === Node.TEXT_NODE) {
+          text += node.nodeValue;
+        } else if (node.nodeName === 'BR') {
+          text += '\n';
+        } else {
+          for (let i = 0; i < node.childNodes.length; i++) {
+            traverse(node.childNodes[i]);
+          }
+        }
+      }
+
+      traverse(editor);
+      return text;
+    }
+
+    function escapeHtml(str) {
+      return str
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+
+    // ---------- Function call parsing (whole NAME(...), supports nesting) ----------
+    function findFunctionCalls(line, startIndex, endIndex, funcIndexObj) {
+      const calls = [];
+      let i = startIndex;
+      const n = endIndex;
+
+      while (i < n) {
+        const ch = line[i];
+
+        if (/[A-Za-z]/.test(ch)) {
+          const startName = i;
+          i++;
+          while (i < n && /[A-Za-z0-9_]/.test(line[i])) i++;
+          const nameEnd = i - 1;
+
+          if (i < n && line[i] === '(') {
+            const openPos = i;
+            let depth = 1;
+            let j = i + 1;
+
+            while (j < n && depth > 0) {
+              if (line[j] === '(') depth++;
+              else if (line[j] === ')') depth--;
+              j++;
+            }
+
+            if (depth === 0) {
+              const closePos = j - 1;
+              const color = funcColors[funcIndexObj.value % funcColors.length];
+              funcIndexObj.value++;
+
+              calls.push({
+                start: startName,
+                end: closePos,
+                color
+              });
+
+              const innerCalls = findFunctionCalls(
+                line,
+                openPos + 1,
+                closePos,
+                funcIndexObj
+              );
+              calls.push(...innerCalls);
+
+              i = closePos + 1;
+              continue;
+            }
+          }
+        }
+
+        i++;
+      }
+
+      return calls;
+    }
+
+    // ---------- Argument splitting helpers ----------
+    function splitArgsTopLevelRanges(argsRegion) {
+      let depth = 0;
+      let inString = false;
+      let stringChar = null;
+      let segStart = 0;
+      const ranges = [];
+
+      for (let i = 0; i < argsRegion.length; i++) {
+        const ch = argsRegion[i];
+
+        if (inString) {
+          if (ch === stringChar) {
+            inString = false;
+            stringChar = null;
+          }
+        } else {
+          if (ch === '"' || ch === "'") {
+            inString = true;
+            stringChar = ch;
+          } else if (ch === '(') {
+            depth++;
+          } else if (ch === ')' && depth > 0) {
+            depth--;
+          } else if (ch === ',' && depth === 0) {
+            ranges.push({ start: segStart, end: i });
+            segStart = i + 1;
+          }
+        }
+      }
+      ranges.push({ start: segStart, end: argsRegion.length });
+
+      return ranges;
+    }
+
+    function splitArgsTopLevel(argsRegion) {
+      const ranges = splitArgsTopLevelRanges(argsRegion);
+      return ranges.map(r => argsRegion.slice(r.start, r.end));
+    }
+
+    // ---------- Argument-color mode for single non-IFS function ----------
+    function highlightArgumentsForSingleCall(line, call) {
+      const nameStart = call.start;
+      const openParenIndex = line.indexOf('(', nameStart);
+      if (openParenIndex === -1) {
+        return escapeHtml(line);
+      }
+
+      const argsStart = openParenIndex + 1;
+      const argsEnd = call.end;
+      const argsRegion = line.slice(argsStart, argsEnd);
+
+      let result = escapeHtml(line.slice(0, argsStart));
+
+      const args = splitArgsTopLevel(argsRegion);
+
+      let colorIndex = 0;
+      args.forEach((argText, idx) => {
+        const color = funcColors[colorIndex % funcColors.length];
+        colorIndex++;
+
+        if (idx > 0) {
+          result += escapeHtml(','); // reinsert comma
+        }
+
+        result += `<span style="font-weight:bold;color:${color};">` +
+                  escapeHtml(argText) +
+                  `</span>`;
+      });
+
+      result += escapeHtml(line.slice(argsEnd));
+      return result;
+    }
+
+    // ---------- IFS-mode: SUMIFS / COUNTIFS / AVERAGEIFS / MAXIFS / MINIFS ----------
+    function highlightIFSFormula(line, call, funcName) {
+      const nameStart = call.start;
+      const openParenIndex = line.indexOf('(', nameStart);
+      if (openParenIndex === -1) {
+        return escapeHtml(line);
+      }
+
+      const argsStart = openParenIndex + 1;
+      const argsEnd = call.end;
+      const argsRegion = line.slice(argsStart, argsEnd);
+      const ranges = splitArgsTopLevelRanges(argsRegion);
+      const args = ranges.map(r => argsRegion.slice(r.start, r.end));
+
+      let result = '';
+
+      // Prefix: everything up to argsStart, including "("
+      result += escapeHtml(line.slice(0, argsStart));
+
+      if (args.length === 0) {
+        result += escapeHtml(line.slice(argsEnd));
+        return result;
+      }
+
+      if (funcName === 'COUNTIFS') {
+        // COUNTIFS: all args are range/criteria pairs
+        let pairColorIndex = 0;
+        for (let i = 0; i < args.length; i += 2) {
+          const pairColor = funcColors[pairColorIndex % funcColors.length];
+          pairColorIndex++;
+
+          if (i > 0) {
+            result += escapeHtml(',');
+          }
+
+          // criteria_range
+          result += `<span style="font-weight:bold;color:${pairColor};">` +
+                    escapeHtml(args[i]) +
+                    `</span>`;
+
+          // criteria
+          if (i + 1 < args.length) {
+            result += escapeHtml(',');
+            result += `<span style="font-weight:bold;color:${pairColor};">` +
+                      escapeHtml(args[i + 1]) +
+                      `</span>`;
+          }
+        }
+      } else {
+        // SUMIFS / AVERAGEIFS / MAXIFS / MINIFS:
+        // 1st arg = sum_range (color1), remaining args in pairs
+        const firstColor = funcColors[0];
+        result += `<span style="font-weight:bold;color:${firstColor};">` +
+                  escapeHtml(args[0]) +
+                  `</span>`;
+
+        let pairColorIndex = 1; // start at color 2
+        for (let i = 1; i < args.length; i += 2) {
+          const pairColor = funcColors[pairColorIndex % funcColors.length];
+          pairColorIndex++;
+
+          result += escapeHtml(',');
+          result += `<span style="font-weight:bold;color:${pairColor};">` +
+                    escapeHtml(args[i]) +
+                    `</span>`;
+
+          if (i + 1 < args.length) {
+            result += escapeHtml(',');
+            result += `<span style="font-weight:bold;color:${pairColor};">` +
+                      escapeHtml(args[i + 1]) +
+                      `</span>`;
+          }
+        }
+      }
+
+      // Anything after closing parenthesis
+      result += escapeHtml(line.slice(argsEnd));
+      return result;
+    }
+
+    // ---------- Multi-IF chain highlighting (colors only) ----------
+    function highlightNestedIFChain(line, outerIf, innerIf) {
+      const color1 = funcColors[0];
+      const color2 = funcColors[1];
+      const color3 = funcColors[2];
+
+      const outerOpen = line.indexOf('(', outerIf.start);
+      if (outerOpen === -1) return escapeHtml(line);
+      const outerArgsStart = outerOpen + 1;
+      const outerArgsEnd = outerIf.end;
+      const outerArgsRegion = line.slice(outerArgsStart, outerArgsEnd);
+      const outerRanges = splitArgsTopLevelRanges(outerArgsRegion);
+      if (outerRanges.length < 3) {
+        return escapeHtml(line);
+      }
+
+      // Third argument of outer IF should contain inner IF
+      const thirdOuterRange = outerRanges[2];
+      const thirdOuterAbsStart = outerArgsStart + thirdOuterRange.start;
+
+      const innerOpen = line.indexOf('(', innerIf.start);
+      if (innerOpen === -1) return escapeHtml(line);
+      const innerArgsStart = innerOpen + 1;
+      const innerArgsEnd = innerIf.end;
+      const innerArgsRegion = line.slice(innerArgsStart, innerArgsEnd);
+      const innerRanges = splitArgsTopLevelRanges(innerArgsRegion);
+      if (innerRanges.length < 3) {
+        return escapeHtml(line);
+      }
+
+      const thirdInnerRange = innerRanges[2];
+      const elseAbsStart = innerArgsStart + thirdInnerRange.start;
+      const elseAbsEnd = innerArgsStart + thirdInnerRange.end;
+
+      const seg1Start = outerIf.start;
+      const seg1End = thirdOuterAbsStart;
+      const seg1Text = line.slice(seg1Start, seg1End);
+
+      const seg2Start = innerIf.start;
+      const seg2End = innerArgsStart + thirdInnerRange.start;
+      const seg2Text = line.slice(seg2Start, seg2End);
+
+      const seg3Start = elseAbsStart;
+      const seg3End = elseAbsEnd;
+      const seg3Text = line.slice(seg3Start, seg3End);
+
+      let result = '';
+
+      // Everything before outer IF
+      result += escapeHtml(line.slice(0, seg1Start));
+
+      // Segment 1 (outer IF branch)
+      result += `<span style="font-weight:bold;color:${color1};">` +
+                escapeHtml(seg1Text) +
+                `</span>`;
+
+      // Middle between seg1 and seg2
+      if (seg2Start > seg1End) {
+        result += escapeHtml(line.slice(seg1End, seg2Start));
+      }
+
+      // Segment 2 (inner IF branch)
+      result += `<span style="font-weight:bold;color:${color2};">` +
+                escapeHtml(seg2Text) +
+                `</span>`;
+
+      // Middle between seg2 and seg3 (comma before else)
+      if (seg3Start > seg2End) {
+        result += escapeHtml(line.slice(seg2End, seg3Start));
+      }
+
+      // Segment 3 (final else)
+      result += `<span style="font-weight:bold;color:${color3};">` +
+                escapeHtml(seg3Text) +
+                `</span>`;
+
+      // Tail after else
+      if (seg3End < line.length) {
+        result += escapeHtml(line.slice(seg3End));
+      }
+
+      return result;
+    }
+
+    // ---------- Default full function-call highlighter ----------
+    function highlightFormulaLine(line) {
+      const funcIndexObj = { value: 0 };
+      const calls = findFunctionCalls(line, 0, line.length, funcIndexObj);
+
+      if (calls.length === 0) {
+        return escapeHtml(line);
+      }
+
+      // Detect IF calls
+      const ifCalls = [];
+      for (const call of calls) {
+        const open = line.indexOf('(', call.start);
+        if (open !== -1) {
+          const name = line.slice(call.start, open).toUpperCase().trim();
+          if (name === 'IF') {
+            ifCalls.push(call);
+          }
+        }
+      }
+
+      // Multi-IF chain mode: two or more IFs
+      if (ifCalls.length >= 2) {
+        return highlightNestedIFChain(line, ifCalls[0], ifCalls[1]);
+      }
+
+      // Single call: decide between IFS-mode and regular argument-color mode
+      if (calls.length === 1) {
+        const call = calls[0];
+        const openParenIndex = line.indexOf('(', call.start);
+        if (openParenIndex !== -1) {
+          const funcName = line.slice(call.start, openParenIndex).toUpperCase().trim();
+          if (IFS_FUNCTIONS.includes(funcName)) {
+            return highlightIFSFormula(line, call, funcName);
+          }
+        }
+        return highlightArgumentsForSingleCall(line, call);
+      }
+
+      // Multiple non-IF calls: highlight full function calls (nested mode)
+      const startsMap = {};
+      const endsMap = {};
+
+      calls.forEach(call => {
+        if (!startsMap[call.start]) startsMap[call.start] = [];
+        startsMap[call.start].push(call);
+
+        if (!endsMap[call.end]) endsMap[call.end] = [];
+        endsMap[call.end].push(call);
+      });
+
+      let result = '';
+
+      for (let i = 0; i < line.length; i++) {
+        if (startsMap[i]) {
+          startsMap[i].forEach(call => {
+            result += `<span style="font-weight:bold;color:${call.color};">`;
+          });
+        }
+
+        result += escapeHtml(line[i]);
+
+        if (endsMap[i]) {
+          endsMap[i].slice().reverse().forEach(() => {
+            result += '</span>';
+          });
+        }
+      }
+
+      return result;
+    }
+
+    function highlightText(text) {
+      const lines = text.split('\n');
+      const htmlLines = lines.map(line => {
+        if (line.trim().startsWith('=')) {
+          return highlightFormulaLine(line);
+        } else {
+          return escapeHtml(line);
+        }
+      });
+      return htmlLines.join('<br>');
+    }
+
+    function renderToEditor(text) {
+      isUpdating = true;
+      editor.innerHTML = highlightText(text);
+      isUpdating = false;
+    }
+
+    // ---------- Caret mapping ----------
+    function getNodeTextLength(node) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        return node.nodeValue.length;
+      } else if (node.nodeName === 'BR') {
+        return 1; // treat <br> as "\n"
+      } else {
+        let len = 0;
+        for (let i = 0; i < node.childNodes.length; i++) {
+          len += getNodeTextLength(node.childNodes[i]);
+        }
+        return len;
+      }
+    }
+
+    function getCaretOffset() {
+      const sel = window.getSelection();
+      if (!sel || !sel.rangeCount) return 0;
+
+      const focusNode = sel.focusNode;
+      const focusOffset = sel.focusOffset;
+
+      if (focusNode === editor) {
+        let offset = 0;
+        for (let i = 0; i < focusOffset && i < editor.childNodes.length; i++) {
+          offset += getNodeTextLength(editor.childNodes[i]);
+        }
+        return offset;
+      }
+
+      let offset = 0;
+      let done = false;
+
+      function traverse(node) {
+        if (done) return;
+
+        if (node === focusNode) {
+          if (node.nodeType === Node.TEXT_NODE) {
+            offset += focusOffset;
+          } else {
+            for (let i = 0; i < focusOffset && i < node.childNodes.length; i++) {
+              offset += getNodeTextLength(node.childNodes[i]);
+            }
+          }
+          done = true;
+          return;
+        }
+
+        if (node.nodeType === Node.TEXT_NODE) {
+          offset += node.nodeValue.length;
+        } else if (node.nodeName === 'BR') {
+          offset += 1;
+        } else {
+          const children = node.childNodes;
+          for (let i = 0; i < children.length; i++) {
+            traverse(children[i]);
+            if (done) return;
+          }
+        }
+      }
+
+      const children = editor.childNodes;
+      for (let i = 0; i < children.length; i++) {
+        traverse(children[i]);
+        if (done) break;
+      }
+
+      return offset;
+    }
+
+    function setCaretOffset(targetOffset) {
+      const sel = window.getSelection();
+      if (!sel) return;
+
+      const range = document.createRange();
+      let currentOffset = 0;
+      let done = false;
+
+      function traverse(node) {
+        if (done) return;
+
+        if (node.nodeType === Node.TEXT_NODE) {
+          const len = node.nodeValue.length;
+          if (targetOffset <= currentOffset + len) {
+            const pos = Math.max(0, targetOffset - currentOffset);
+            range.setStart(node, pos);
+            range.collapse(true);
+            done = true;
+          } else {
+            currentOffset += len;
+          }
+        } else if (node.nodeName === 'BR') {
+          if (targetOffset === currentOffset) {
+            const parent = node.parentNode || editor;
+            const index = Array.prototype.indexOf.call(parent.childNodes, node);
+            range.setStart(parent, index);
+            range.collapse(true);
+            done = true;
+          }
+          currentOffset += 1;
+        } else {
+          const children = node.childNodes;
+          for (let i = 0; i < children.length; i++) {
+            traverse(children[i]);
+            if (done) return;
+          }
+        }
+      }
+
+      const children = editor.childNodes;
+      for (let i = 0; i < children.length; i++) {
+        traverse(children[i]);
+        if (done) break;
+      }
+
+      if (!done) {
+        range.selectNodeContents(editor);
+        range.collapse(false);
+      }
+
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+
+    // ---------- Keyboard + input handling ----------
+    editor.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const caret = getCaretOffset();
+        const text = getPlainTextFromEditor();
+        const newText = text.slice(0, caret) + '\n' + text.slice(caret);
+        renderToEditor(newText);
+        setCaretOffset(caret + 1);
+      }
+    });
+
+    editor.addEventListener('input', () => {
+      if (isUpdating) return;
+      const caret = getCaretOffset();
+      const text = getPlainTextFromEditor();
+      renderToEditor(text);
+      setCaretOffset(caret);
+    });
+
+    // ---------- Bold + font size ----------
+    function applyFontSize() {
+      editor.style.fontSize = currentFontSize + 'px';
+    }
+
+    boldToggleBtn.addEventListener('click', () => {
+      isBoldAll = !isBoldAll;
+      editor.style.fontWeight = isBoldAll ? 'bold' : 'normal';
+    });
+
+    fontIncBtn.addEventListener('click', () => {
+      currentFontSize = Math.min(40, currentFontSize + 1);
+      applyFontSize();
+    });
+
+    fontDecBtn.addEventListener('click', () => {
+      currentFontSize = Math.max(8, currentFontSize - 1);
+      applyFontSize();
+    });
+
+    // ---------- init ----------
+    window.addEventListener('load', () => {
+      const initialText = editor.textContent.replace(/\r\n/g, '\n');
+      renderToEditor(initialText);
+      applyFontSize();
+      showStatus('Font size increased. Spell/grammar checking disabled.');
+    });
+  </script>
+
+</body>
+</html>
