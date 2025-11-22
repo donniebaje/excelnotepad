@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>Formula Notepad with Auto Highlight</title>
+  <title>FormulaSense Notepad with Auto Highlight + Ink + Resizable Grid Panel</title>
   <style>
     * {
       box-sizing: border-box;
@@ -26,6 +26,7 @@
       align-items: center;
       gap: 8px;
       font-size: 13px;
+      flex-wrap: wrap;
     }
 
     .toolbar .hint {
@@ -46,13 +47,61 @@
       background: #ddd;
     }
 
+    .toolbar button.active {
+      background: #c8e6c9;
+      border-color: #4caf50;
+    }
+
     .editor-wrapper {
       flex: 1;
       padding: 12px;
     }
 
-    .editor-inner {
+    .editor-container {
+      position: relative;
       height: 100%;
+      display: flex;
+      flex-direction: row; /* side-by-side: grid panel | resizer | editor */
+      gap: 0;
+    }
+
+    /* Side-by-side grid panel */
+    #gridPanel {
+      position: relative;
+      width: 260px;
+      min-width: 140px;
+      max-width: 60%;
+      height: 100%;
+      flex-shrink: 0;
+      background: #fafafa;
+      border: 1px solid #ccc;
+      box-shadow: 2px 0 4px rgba(0,0,0,0.1);
+      padding: 10px;
+      overflow: auto; /* vertical + horizontal scroll when content overflows */
+    }
+
+    #gridPanel.hidden {
+      display: none;
+    }
+
+    #gridResizer {
+      width: 4px;
+      background: #dddddd;
+      cursor: col-resize;
+      flex-shrink: 0;
+    }
+
+    #gridResizer:hover {
+      background: #cccccc;
+    }
+
+    .editor-stack {
+      position: relative;
+      flex: 1;
+      display: flex;
+    }
+
+    .editor-inner {
       border-radius: 4px;
       border: 1px solid #ccc;
       background: #fff;
@@ -60,8 +109,10 @@
       padding: 8px;
       overflow-y: auto;
       white-space: pre-wrap;
-      font-size: 26px;        /* larger default font */
+      font-size: 26px;
       line-height: 1.4;
+      flex: 1;
+      height: 100%;
     }
 
     #editor {
@@ -70,10 +121,68 @@
       cursor: text;
     }
 
+    /* Annotation canvas overlay, over the notepad only */
+    #drawLayer {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none; /* enabled only in draw mode */
+      z-index: 10;
+    }
+
     .status {
       font-size: 12px;
       color: #555;
       margin-left: auto;
+    }
+
+    .ink-picker-wrapper {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .ink-swatch {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      border: 1px solid #888;
+      padding: 0;
+      cursor: pointer;
+    }
+
+    .ink-swatch.active {
+      outline: 2px solid #000;
+      outline-offset: 1px;
+    }
+
+    table.miniGrid {
+      border-collapse: collapse;
+      margin-bottom: 14px;
+      table-layout: fixed;
+    }
+
+    table.miniGrid th,
+    table.miniGrid td {
+      border: 1px solid #aaa;
+      width: 60px;
+      height: 26px;
+      text-align: center;
+      background: #fff;
+      font-size: 14px;
+    }
+
+    table.miniGrid th {
+      background: #eaeaea;
+      font-weight: bold;
+    }
+
+    table.miniGrid th.corner-cell {
+      cursor: pointer;
+      color: #b71c1c;
+      width: 40px;
     }
   </style>
 </head>
@@ -81,46 +190,95 @@
 
   <div class="toolbar">
     <span><b>FormulaSense Notepad by Insights Training (donniebaje@gmail.com)</b></span>
-    <span class="hint">
-          </span>
+    <span class="hint"></span>
 
     <button id="boldToggleBtn"><b>B</b></button>
     <button id="fontIncBtn">A+</button>
     <button id="fontDecBtn">A-</button>
 
+    <button id="drawToggleBtn">Draw mode</button>
+    <button id="clearDrawBtn">Clear drawing</button>
+
+    <button id="toggleGridPanelBtn">Toggle Grid Panel</button>
+
+    <span class="ink-picker-wrapper">
+      Ink:
+      <!-- 10 fixed ink colors -->
+      <button class="ink-swatch active" data-color="#e53935" style="background:#e53935;" title="Red"></button>
+      <button class="ink-swatch" data-color="#1e88e5" style="background:#1e88e5;" title="Blue"></button>
+      <button class="ink-swatch" data-color="#43a047" style="background:#43a047;" title="Green"></button>
+      <button class="ink-swatch" data-color="#fb8c00" style="background:#fb8c00;" title="Orange"></button>
+      <button class="ink-swatch" data-color="#8e24aa" style="background:#8e24aa;" title="Purple"></button>
+      <button class="ink-swatch" data-color="#f06292" style="background:#f06292;" title="Pink"></button>
+      <button class="ink-swatch" data-color="#00897b" style="background:#00897b;" title="Teal"></button>
+      <button class="ink-swatch" data-color="#6d4c41" style="background:#6d4c41;" title="Brown"></button>
+      <button class="ink-swatch" data-color="#000000" style="background:#000000;" title="Black"></button>
+      <button class="ink-swatch" data-color="#757575" style="background:#757575;" title="Gray"></button>
+    </span>
+
     <span class="status" id="statusMsg"></span>
   </div>
 
   <div class="editor-wrapper">
-    <div
-      class="editor-inner"
-      id="editor"
-      contenteditable="true"
-      spellcheck="false"
-      autocorrect="off"
-      autocomplete="off"
-      autocapitalize="off"
-      data-gramm="false"
-      data-gramm_editor="false"
-      data-enable-grammarly="false"
-    >
+    <div class="editor-container" id="editorContainer">
+
+      <!-- Scratch grid panel -->
+      <div id="gridPanel">
+        <h4 style="margin-top:0;">Scratch Grid</h4>
+        <div id="gridContainer"></div>
+
+        <button id="addGridBtn" style="margin-top:10px;">Add 3×10 Grid</button>
+        <button id="expandGridBtn" style="margin-top:6px;">Increase rows/cols (+2)</button>
+        <button id="clearGridBtn" style="margin-top:6px;">Clear Active Grid</button>
+      </div>
+
+      <!-- Resizable divider -->
+      <div id="gridResizer"></div>
+
+      <!-- Notepad + ink overlay -->
+      <div class="editor-stack" id="editorStack">
+        <canvas id="drawLayer"></canvas>
+
+        <div
+          class="editor-inner"
+          id="editor"
+          contenteditable="true"
+          spellcheck="false"
+          autocorrect="off"
+          autocomplete="off"
+          autocapitalize="off"
+          data-gramm="false"
+          data-gramm_editor="false"
+          data-enable-grammarly="false"
+        >
 Type formulas like:
+=SUMIFS(D:D, C:C,{"US*","UK*"})
 =SUMIFS(A:A,B:B,"Pending",C:C,"Hello")
 =COUNTIFS(A:A,"Pending",B:B,100)
 =IF(A1<90,"Pass",IF(A1<100,"Fail","Else"))
 =IF(AVERAGE(A1:A3)>90,"High",IF(SUM(B1:B3)>0,"Medium","Low"))
+=IF(A1<90, {"Pass","Fail"}, 100)
 
+Color rules:
 • SUMIFS / AVERAGEIFS / MAXIFS / MINIFS:
-  - 1st arg (sum_range) = color 1
-  - Each criteria_range, criteria pair = same color (pair 1 = color 2, pair 2 = color 3, etc.)
+  - Color1 = sum_range
+  - Each (criteria_range, criteria) pair gets its own color
+  - If criteria is an array (e.g. {"US*","UK*"}), the criteria_range and the whole {"US*","UK*"} share one color
 • COUNTIFS:
-  - A:A,"Pending" = color 1; B:B,100 = color 2; etc.
+  - Each (criteria_range, criteria) pair gets its own color (same logic with arrays)
 • Multi-IF chain (two or more IFs):
-  - Color 1 = first IF branch (IF(cond1, value_if_true1,)
-  - Color 2 = second IF branch (IF(cond2, value_if_true2,)
-  - Color 3 = final ELSE
+  - Color1 = first IF branch
+  - Color2 = second IF branch
+  - Color3 = ELSE
+• Single IF:
+  - Color1 = condition
+  - Color2 = value_if_true (including arrays like {"Pass","Fail"})
+  - Color3 = value_if_false
 • Other single functions: each argument gets its own color.
 • Nested non-IF functions: whole function calls are colored.
+        </div>
+      </div>
+
     </div>
   </div>
 
@@ -130,6 +288,7 @@ Type formulas like:
     const boldToggleBtn = document.getElementById('boldToggleBtn');
     const fontIncBtn = document.getElementById('fontIncBtn');
     const fontDecBtn = document.getElementById('fontDecBtn');
+    const toggleGridPanelBtn = document.getElementById('toggleGridPanelBtn');
 
     const funcColors = [
       '#c0392b', // red
@@ -144,7 +303,7 @@ Type formulas like:
     const IFS_FUNCTIONS = ['SUMIFS', 'COUNTIFS', 'AVERAGEIFS', 'MAXIFS', 'MINIFS'];
 
     let isUpdating = false;
-    let currentFontSize = 26;  // larger default
+    let currentFontSize = 26;
     let isBoldAll = false;
 
     function showStatus(msg) {
@@ -194,8 +353,6 @@ Type formulas like:
           const startName = i;
           i++;
           while (i < n && /[A-Za-z0-9_]/.test(line[i])) i++;
-          const nameEnd = i - 1;
-
           if (i < n && line[i] === '(') {
             const openPos = i;
             let depth = 1;
@@ -238,7 +395,7 @@ Type formulas like:
       return calls;
     }
 
-    // ---------- Argument splitting helpers ----------
+    // ---------- Argument splitting helpers (handles { } correctly) ----------
     function splitArgsTopLevelRanges(argsRegion) {
       let depth = 0;
       let inString = false;
@@ -258,9 +415,9 @@ Type formulas like:
           if (ch === '"' || ch === "'") {
             inString = true;
             stringChar = ch;
-          } else if (ch === '(') {
+          } else if (ch === '(' || ch === '{') {
             depth++;
-          } else if (ch === ')' && depth > 0) {
+          } else if ((ch === ')' || ch === '}') && depth > 0) {
             depth--;
           } else if (ch === ',' && depth === 0) {
             ranges.push({ start: segStart, end: i });
@@ -291,7 +448,6 @@ Type formulas like:
       const argsRegion = line.slice(argsStart, argsEnd);
 
       let result = escapeHtml(line.slice(0, argsStart));
-
       const args = splitArgsTopLevel(argsRegion);
 
       let colorIndex = 0;
@@ -300,7 +456,7 @@ Type formulas like:
         colorIndex++;
 
         if (idx > 0) {
-          result += escapeHtml(','); // reinsert comma
+          result += escapeHtml(',');
         }
 
         result += `<span style="font-weight:bold;color:${color};">` +
@@ -328,7 +484,7 @@ Type formulas like:
 
       let result = '';
 
-      // Prefix: everything up to argsStart, including "("
+      // Prefix up to "("
       result += escapeHtml(line.slice(0, argsStart));
 
       if (args.length === 0) {
@@ -337,7 +493,7 @@ Type formulas like:
       }
 
       if (funcName === 'COUNTIFS') {
-        // COUNTIFS: all args are range/criteria pairs
+        // (criteria_range, criteria) pairs
         let pairColorIndex = 0;
         for (let i = 0; i < args.length; i += 2) {
           const pairColor = funcColors[pairColorIndex % funcColors.length];
@@ -361,23 +517,26 @@ Type formulas like:
           }
         }
       } else {
-        // SUMIFS / AVERAGEIFS / MAXIFS / MINIFS:
-        // 1st arg = sum_range (color1), remaining args in pairs
+        // SUMIFS / AVERAGEIFS / MAXIFS / MINIFS
+        // Color1 = sum_range
         const firstColor = funcColors[0];
         result += `<span style="font-weight:bold;color:${firstColor};">` +
                   escapeHtml(args[0]) +
                   `</span>`;
 
-        let pairColorIndex = 1; // start at color 2
+        // Then (criteria_range, criteria) pairs
+        let pairColorIndex = 1; // start at Color2
         for (let i = 1; i < args.length; i += 2) {
           const pairColor = funcColors[pairColorIndex % funcColors.length];
           pairColorIndex++;
 
+          // criteria_range
           result += escapeHtml(',');
           result += `<span style="font-weight:bold;color:${pairColor};">` +
                     escapeHtml(args[i]) +
                     `</span>`;
 
+          // criteria (single or {"US*","UK*"})
           if (i + 1 < args.length) {
             result += escapeHtml(',');
             result += `<span style="font-weight:bold;color:${pairColor};">` +
@@ -387,12 +546,42 @@ Type formulas like:
         }
       }
 
-      // Anything after closing parenthesis
+      // Suffix after closing parenthesis
       result += escapeHtml(line.slice(argsEnd));
       return result;
     }
 
-    // ---------- Multi-IF chain highlighting (colors only) ----------
+    // ---------- Single IF (no chain): 3-argument coloring (handles { }) ----------
+    function highlightSingleIF(line, ifCall) {
+      const openParenIndex = line.indexOf('(', ifCall.start);
+      if (openParenIndex === -1) return escapeHtml(line);
+
+      const argsStart = openParenIndex + 1;
+      const argsEnd = ifCall.end;
+      const argsRegion = line.slice(argsStart, argsEnd);
+      const ranges = splitArgsTopLevelRanges(argsRegion);
+      const args = ranges.map(r => argsRegion.slice(r.start, r.end));
+
+      const colors = [funcColors[0], funcColors[1], funcColors[2]];
+
+      let result = '';
+      result += escapeHtml(line.slice(0, argsStart));
+
+      for (let i = 0; i < args.length; i++) {
+        if (i > 0) {
+          result += escapeHtml(',');
+        }
+        const color = colors[Math.min(i, colors.length - 1)];
+        result += `<span style="font-weight:bold;color:${color};">` +
+                  escapeHtml(args[i]) +
+                  `</span>`;
+      }
+
+      result += escapeHtml(line.slice(argsEnd));
+      return result;
+    }
+
+    // ---------- Multi-IF chain highlighting ----------
     function highlightNestedIFChain(line, outerIf, innerIf) {
       const color1 = funcColors[0];
       const color2 = funcColors[1];
@@ -408,7 +597,6 @@ Type formulas like:
         return escapeHtml(line);
       }
 
-      // Third argument of outer IF should contain inner IF
       const thirdOuterRange = outerRanges[2];
       const thirdOuterAbsStart = outerArgsStart + thirdOuterRange.start;
 
@@ -440,35 +628,28 @@ Type formulas like:
 
       let result = '';
 
-      // Everything before outer IF
       result += escapeHtml(line.slice(0, seg1Start));
 
-      // Segment 1 (outer IF branch)
       result += `<span style="font-weight:bold;color:${color1};">` +
                 escapeHtml(seg1Text) +
                 `</span>`;
 
-      // Middle between seg1 and seg2
       if (seg2Start > seg1End) {
         result += escapeHtml(line.slice(seg1End, seg2Start));
       }
 
-      // Segment 2 (inner IF branch)
       result += `<span style="font-weight:bold;color:${color2};">` +
                 escapeHtml(seg2Text) +
                 `</span>`;
 
-      // Middle between seg2 and seg3 (comma before else)
       if (seg3Start > seg2End) {
         result += escapeHtml(line.slice(seg2End, seg3Start));
       }
 
-      // Segment 3 (final else)
       result += `<span style="font-weight:bold;color:${color3};">` +
                 escapeHtml(seg3Text) +
                 `</span>`;
 
-      // Tail after else
       if (seg3End < line.length) {
         result += escapeHtml(line.slice(seg3End));
       }
@@ -476,7 +657,7 @@ Type formulas like:
       return result;
     }
 
-    // ---------- Default full function-call highlighter ----------
+    // ---------- Formula dispatcher ----------
     function highlightFormulaLine(line) {
       const funcIndexObj = { value: 0 };
       const calls = findFunctionCalls(line, 0, line.length, funcIndexObj);
@@ -497,12 +678,17 @@ Type formulas like:
         }
       }
 
-      // Multi-IF chain mode: two or more IFs
+      // Multi-IF chain
       if (ifCalls.length >= 2) {
         return highlightNestedIFChain(line, ifCalls[0], ifCalls[1]);
       }
 
-      // Single call: decide between IFS-mode and regular argument-color mode
+      // Single IF
+      if (ifCalls.length === 1) {
+        return highlightSingleIF(line, ifCalls[0]);
+      }
+
+      // Single non-IF function: maybe IFS-style
       if (calls.length === 1) {
         const call = calls[0];
         const openParenIndex = line.indexOf('(', call.start);
@@ -515,7 +701,7 @@ Type formulas like:
         return highlightArgumentsForSingleCall(line, call);
       }
 
-      // Multiple non-IF calls: highlight full function calls (nested mode)
+      // Multiple non-IF calls: color full calls
       const startsMap = {};
       const endsMap = {};
 
@@ -571,7 +757,7 @@ Type formulas like:
       if (node.nodeType === Node.TEXT_NODE) {
         return node.nodeValue.length;
       } else if (node.nodeName === 'BR') {
-        return 1; // treat <br> as "\n"
+        return 1;
       } else {
         let len = 0;
         for (let i = 0; i < node.childNodes.length; i++) {
@@ -690,7 +876,7 @@ Type formulas like:
       sel.addRange(range);
     }
 
-    // ---------- Keyboard + input handling ----------
+    // ---------- Keyboard + input handling in notepad ----------
     editor.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
@@ -730,12 +916,376 @@ Type formulas like:
       applyFontSize();
     });
 
+    // ---------- ANNOTATION / DRAWING LAYER ----------
+    const editorStack = document.getElementById('editorStack');
+    const drawCanvas = document.getElementById('drawLayer');
+    const drawCtx = drawCanvas.getContext('2d');
+    const drawToggleBtn = document.getElementById('drawToggleBtn');
+    const clearDrawBtn = document.getElementById('clearDrawBtn');
+    const inkSwatches = document.querySelectorAll('.ink-swatch');
+
+    let drawMode = false;
+    let drawing = false;
+    let lastX = 0;
+    let lastY = 0;
+    let currentInkColor = '#e53935'; // default
+
+    // init from active swatch
+    inkSwatches.forEach(sw => {
+      if (sw.classList.contains('active')) {
+        currentInkColor = sw.dataset.color || currentInkColor;
+      }
+    });
+
+    function resizeCanvas() {
+      const rect = editorStack.getBoundingClientRect();
+      drawCanvas.width = rect.width;
+      drawCanvas.height = rect.height;
+    }
+
+    window.addEventListener('resize', resizeCanvas);
+
+    function startDrawing(e) {
+      if (!drawMode) return;
+      const rect = drawCanvas.getBoundingClientRect();
+      drawing = true;
+      lastX = e.clientX - rect.left;
+      lastY = e.clientY - rect.top;
+    }
+
+    function draw(e) {
+      if (!drawing || !drawMode) return;
+      const rect = drawCanvas.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+
+      drawCtx.lineJoin = 'round';
+      drawCtx.lineCap = 'round';
+      drawCtx.lineWidth = 2;
+      drawCtx.strokeStyle = currentInkColor;
+
+      drawCtx.beginPath();
+      drawCtx.moveTo(lastX, lastY);
+      drawCtx.lineTo(x, y);
+      drawCtx.stroke();
+
+      lastX = x;
+      lastY = y;
+    }
+
+    function stopDrawing() {
+      drawing = false;
+    }
+
+    drawCanvas.addEventListener('mousedown', startDrawing);
+    drawCanvas.addEventListener('mousemove', draw);
+    drawCanvas.addEventListener('mouseup', stopDrawing);
+    drawCanvas.addEventListener('mouseleave', stopDrawing);
+
+    drawToggleBtn.addEventListener('click', () => {
+      drawMode = !drawMode;
+      if (drawMode) {
+        drawCanvas.style.pointerEvents = 'auto';
+        drawToggleBtn.classList.add('active');
+        showStatus('Draw mode ON – drag to annotate.');
+      } else {
+        drawCanvas.style.pointerEvents = 'none';
+        drawToggleBtn.classList.remove('active');
+        showStatus('Draw mode OFF.');
+      }
+    });
+
+    clearDrawBtn.addEventListener('click', () => {
+      drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+      showStatus('Drawing cleared.');
+    });
+
+    // fixed 10-color palette handling
+    inkSwatches.forEach(sw => {
+      sw.addEventListener('click', () => {
+        inkSwatches.forEach(s => s.classList.remove('active'));
+        sw.classList.add('active');
+        currentInkColor = sw.dataset.color || '#e53935';
+        showStatus('Ink color changed.');
+      });
+    });
+
+    // ---------- GRID PANEL ----------
+    const editorContainer = document.getElementById('editorContainer');
+    const gridPanel = document.getElementById('gridPanel');
+    const gridResizer = document.getElementById('gridResizer');
+    const gridContainer = document.getElementById('gridContainer');
+    const addGridBtn = document.getElementById('addGridBtn');
+    const expandGridBtn = document.getElementById('expandGridBtn');
+    const clearGridBtn = document.getElementById('clearGridBtn');
+
+    let activeGrid = null;
+    let activeCell = null;
+
+    toggleGridPanelBtn.addEventListener('click', () => {
+      const isHidden = gridPanel.classList.toggle('hidden');
+      gridResizer.style.display = isHidden ? 'none' : 'block';
+      resizeCanvas();
+    });
+
+    function excelColName(index) {
+      // 0 -> A, 1 -> B, ... 25 -> Z, 26 -> AA, etc.
+      let name = '';
+      let n = index;
+      while (n >= 0) {
+        name = String.fromCharCode(65 + (n % 26)) + name;
+        n = Math.floor(n / 26) - 1;
+      }
+      return name;
+    }
+
+    function create3x10Grid() {
+      const cols = 3;
+      const rows = 10;
+
+      let html = '<table class="miniGrid"><tr>';
+      html += '<th class="corner-cell">X</th>'; // remove-grid X
+      for (let c = 0; c < cols; c++) {
+        html += `<th>${excelColName(c)}</th>`;
+      }
+      html += '</tr>';
+
+      for (let r = 1; r <= rows; r++) {
+        html += '<tr>';
+        html += `<th>${r}</th>`;
+        for (let c = 0; c < cols; c++) {
+          html += '<td contenteditable="true"></td>';
+        }
+        html += '</tr>';
+      }
+
+      html += '</table>';
+      return html;
+    }
+
+    // Default grid
+    gridContainer.insertAdjacentHTML('beforeend', create3x10Grid());
+
+    // Track active cell/grid when focusing inside the grids
+    gridContainer.addEventListener('focusin', (e) => {
+      const target = e.target;
+      if (target && target.tagName === 'TD' && target.isContentEditable) {
+        activeCell = target;
+        activeGrid = target.closest('table.miniGrid');
+      }
+    });
+
+    // Add more grids
+    addGridBtn.addEventListener('click', () => {
+      gridContainer.insertAdjacentHTML('beforeend', create3x10Grid());
+      showStatus('Added another 3×10 grid.');
+    });
+
+    // Increase rows and columns of the last grid by +2
+    expandGridBtn.addEventListener('click', () => {
+      const grids = gridContainer.querySelectorAll('table.miniGrid');
+      if (!grids.length) {
+        showStatus('No grid to expand.');
+        return;
+      }
+      const table = grids[grids.length - 1];
+
+      // existing rows and columns
+      const headerRow = table.rows[0];
+      const existingCols = headerRow.cells.length - 1; // exclude corner
+      const existingRows = table.rows.length - 1;      // exclude header row
+
+      const newCols = existingCols + 2;
+      const newRows = existingRows + 2;
+
+      // Add new column headers
+      for (let c = existingCols; c < newCols; c++) {
+        const th = document.createElement('th');
+        th.textContent = excelColName(c);
+        headerRow.appendChild(th);
+      }
+
+      // Add new cells to existing data rows
+      for (let r = 1; r <= existingRows; r++) {
+        const row = table.rows[r];
+        for (let c = existingCols; c < newCols; c++) {
+          const td = document.createElement('td');
+          td.setAttribute('contenteditable', 'true');
+          row.appendChild(td);
+        }
+      }
+
+      // Add new rows (with full set of cols)
+      for (let r = existingRows + 1; r <= newRows; r++) {
+        const tr = document.createElement('tr');
+        const th = document.createElement('th');
+        th.textContent = r;
+        tr.appendChild(th);
+
+        for (let c = 0; c < newCols; c++) {
+          const td = document.createElement('td');
+          td.setAttribute('contenteditable', 'true');
+          tr.appendChild(td);
+        }
+        table.tBodies[0].appendChild(tr);
+      }
+
+      showStatus(`Expanded grid to ${newCols} cols × ${newRows} rows.`);
+    });
+
+    // Clear contents of active grid
+    clearGridBtn.addEventListener('click', () => {
+      let table = activeGrid;
+      if (!table) {
+        const grids = gridContainer.querySelectorAll('table.miniGrid');
+        if (!grids.length) {
+          showStatus('No grid to clear.');
+          return;
+        }
+        table = grids[grids.length - 1]; // fall back to last grid
+      }
+
+      const tds = table.querySelectorAll('td');
+      tds.forEach(td => {
+        td.textContent = '';
+      });
+
+      showStatus('Grid contents cleared.');
+    });
+
+    // Remove grid when clicking the corner X
+    gridContainer.addEventListener('click', (e) => {
+      const target = e.target;
+      if (target && target.matches('th.corner-cell')) {
+        const table = target.closest('table.miniGrid');
+        if (table) {
+          if (activeGrid === table) {
+            activeGrid = null;
+            activeCell = null;
+          }
+          table.remove();
+          showStatus('Grid removed.');
+        }
+      }
+    });
+
+    // Arrow keys + Enter + Delete navigation inside grids
+    gridContainer.addEventListener('keydown', (e) => {
+      const cell = e.target;
+      if (!(cell instanceof HTMLElement)) return;
+      if (cell.tagName !== 'TD' || !cell.isContentEditable) return;
+
+      const key = e.key;
+      if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Delete'].includes(key)) return;
+
+      const row = cell.parentElement;
+      const table = row.closest('table');
+      if (!table) return;
+
+      const rowIndex = row.rowIndex;      // 0 = header row
+      const colIndex = cell.cellIndex;    // 0 = row header
+      const lastRowIndex = table.rows.length - 1;
+      const lastColIndex = table.rows[0].cells.length - 1;
+
+      // Delete: clear content of active cell only
+      if (key === 'Delete') {
+        e.preventDefault();
+        cell.textContent = '';
+        return;
+      }
+
+      let targetRowIndex = rowIndex;
+      let targetColIndex = colIndex;
+
+      if (key === 'ArrowUp') {
+        if (rowIndex <= 1) return; // don't go into header
+        targetRowIndex = rowIndex - 1;
+      } else if (key === 'ArrowDown') {
+        if (rowIndex >= lastRowIndex) return;
+        targetRowIndex = rowIndex + 1;
+      } else if (key === 'ArrowLeft') {
+        if (colIndex <= 1) return; // don't go into row header
+        targetColIndex = colIndex - 1;
+      } else if (key === 'ArrowRight') {
+        if (colIndex >= lastColIndex) return;
+        targetColIndex = colIndex + 1;
+      } else if (key === 'Enter') {
+        // Enter moves down, no line break
+        if (rowIndex >= lastRowIndex) return;
+        targetRowIndex = rowIndex + 1;
+        targetColIndex = colIndex;
+      }
+
+      const targetCell = table.rows[targetRowIndex].cells[targetColIndex];
+      if (!targetCell || !targetCell.isContentEditable) return;
+
+      e.preventDefault();
+      targetCell.focus();
+
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(targetCell);
+      range.collapse(false); // caret at end
+      sel.removeAllRanges();
+      sel.addRange(range);
+    });
+
+    // ---------- Resizable divider behavior ----------
+    let isResizing = false;
+
+    gridResizer.addEventListener('mousedown', (e) => {
+      isResizing = true;
+      document.body.style.cursor = 'col-resize';
+      e.preventDefault();
+    });
+
+    document.addEventListener('mousemove', (e) => {
+      if (!isResizing) return;
+      const containerRect = editorContainer.getBoundingClientRect();
+      let newWidth = e.clientX - containerRect.left; // distance from left edge to mouse
+
+      const minWidth = 140;
+      const maxWidth = containerRect.width - 200; // leave at least 200px for editor
+      newWidth = Math.max(minWidth, Math.min(maxWidth, newWidth));
+
+      gridPanel.style.width = newWidth + 'px';
+      resizeCanvas(); // editor width changed
+    });
+
+    document.addEventListener('mouseup', () => {
+      if (isResizing) {
+        isResizing = false;
+        document.body.style.cursor = '';
+      }
+    });
+
+    // ---------- Global keyboard shortcuts ----------
+    // Ctrl + D: toggle Draw mode
+    // Ctrl + G: toggle Scratch Grid panel
+    document.addEventListener('keydown', (e) => {
+      if (!e.ctrlKey || e.altKey || e.metaKey) return;
+
+      const key = e.key.toLowerCase();
+
+      if (key === 'd') {
+        e.preventDefault();
+        drawToggleBtn.click();
+      } else if (key === 'g') {
+        e.preventDefault();
+        toggleGridPanelBtn.click();
+      }
+    });
+
     // ---------- init ----------
     window.addEventListener('load', () => {
       const initialText = editor.textContent.replace(/\r\n/g, '\n');
       renderToEditor(initialText);
       applyFontSize();
-      showStatus('Font size increased. Spell/grammar checking disabled.');
+
+      resizeCanvas();
+      drawCanvas.style.pointerEvents = 'none';
+
+      showStatus('Ready. (Ctrl+D: Draw, Ctrl+G: Grid)');
     });
   </script>
 
